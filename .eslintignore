@@ -10,6 +10,3 @@ dist/
 # Ignore coverage reports
 coverage/
 functions/
-
-# Firebase native config (no Babel config available)
-src/services/firebase/config.js
