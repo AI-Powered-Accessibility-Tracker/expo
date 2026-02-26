@@ -15,15 +15,13 @@ import { MapUIProvider } from './MapUIContext';
  *         └─ AuthProvider (top, no deps)
  */
 export function AppProviders({ children }: { children: ReactNode }) {
-    return (
-        <AuthProvider>
-            <ThemeProvider>
-                <MapUIProvider>
-                    <LocationProvider>
-                        {children}
-                    </LocationProvider>
-                </MapUIProvider>
-            </ThemeProvider>
-        </AuthProvider>
-    );
+  return (
+    <AuthProvider>
+      <ThemeProvider>
+        <MapUIProvider>
+          <LocationProvider>{children}</LocationProvider>
+        </MapUIProvider>
+      </ThemeProvider>
+    </AuthProvider>
+  );
 }

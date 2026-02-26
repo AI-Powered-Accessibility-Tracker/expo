@@ -17,6 +17,8 @@ import AboutScreen from '../screens/legal/AboutScreen';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
+const MainScreen = () => <MainNavigator />;
+
 const AppNavigator = () => {
   const { authUser, user } = useAuth();
 
@@ -26,7 +28,10 @@ const AppNavigator = () => {
   }
 
   return (
-    <Stack.Navigator initialRouteName={initialRouteName} screenOptions={{ headerShown: false }}>
+    <Stack.Navigator
+      initialRouteName={initialRouteName}
+      screenOptions={{ headerShown: false }}
+    >
       {/* Auth + terms screens */}
       <Stack.Screen name="Login" component={LoginScreen} />
       <Stack.Screen name="SignUp" component={SignUpScreen} />
@@ -37,7 +42,7 @@ const AppNavigator = () => {
       <Stack.Screen name="TermsOfService" component={TermsOfServiceScreen} />
       <Stack.Screen name="About" component={AboutScreen} />
       {/* Authenticated main app */}
-      <Stack.Screen name="Main" component={() => <MainNavigator />} />
+      <Stack.Screen name="Main" component={MainScreen} />
     </Stack.Navigator>
   );
 };

@@ -13,4 +13,4 @@
 //   return useQuery({ queryKey: ['locations', 'search', query], queryFn: () => searchLocations(query), enabled: query.length > 0 });
 // }
 
-export { }; // placeholder
+export {}; // placeholder

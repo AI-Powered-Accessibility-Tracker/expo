@@ -1,4 +1,4 @@
-﻿// src/screens/SettingsScreen.tsx
+// src/screens/SettingsScreen.tsx
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -43,7 +43,7 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
       await onUpdateUser({ displayName });
       setIsEditing(false);
       Alert.alert('Success', 'Profile updated successfully');
-    } catch (error) {
+    } catch {
       Alert.alert('Error', 'Failed to update profile');
     }
   };
@@ -156,6 +156,10 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
       fontWeight: 'bold',
       fontSize: scaleFont(15),
     },
+    editingContainer: {
+      width: '100%',
+      alignItems: 'center',
+    },
   });
 
   return (
@@ -178,7 +182,7 @@ const ProfileSection: React.FC<ProfileSectionProps> = ({
       </View>
 
       {isEditing ? (
-        <View style={{ width: '100%', alignItems: 'center' }}>
+        <View style={dynamicStyles.editingContainer}>
           <TextInput
             style={dynamicStyles.textInput}
             placeholderTextColor={colors.textSecondary}
@@ -333,7 +337,7 @@ function SettingsScreen() {
         index: 0,
         routes: [{ name: 'Login' }],
       });
-    } catch (error) {
+    } catch {
       Alert.alert('Error', 'Failed to sign out');
     }
   };
