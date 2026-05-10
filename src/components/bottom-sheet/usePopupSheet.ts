@@ -361,7 +361,8 @@ export function usePopupSheet({
   const closeModal = () => setModalMedia(null);
 
   const handleDeleteMedia = async () => {
-    if (!modalMedia || !location) {
+    if (!modalMedia || !location || !user?.isAdmin) {
+      Alert.alert('Permission Denied', 'You must be an admin to delete media.');
       return;
     }
     Alert.alert(

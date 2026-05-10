@@ -1,15 +1,15 @@
 {
   "expo": {
-    "name": "RipSnap",
-    "slug": "ripfinderv2",
+    "name": "surp",
+    "slug": "surp",
     "version": "1.0.0",
-    "orientation": "default",
+    "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
-    "scheme": "ripsnapv2",
+    "scheme": "surp",
     "updates": {
-      "url": "https://u.expo.dev/764f91d4-3fd6-4247-a41a-85f5da07f2aa",
+      "url": "https://u.expo.dev/c98bbdc4-6f9a-4726-8b06-ae8a221c65f0",
       "enabled": true,
       "fallbackToCacheTimeout": 3000
     },
@@ -23,7 +23,7 @@
     },
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.ripsnapv2",
+      "bundleIdentifier": "com.kevinbeltran.accessibility",
       "infoPlist": {
         "NSCameraUsageDescription": "Allow $(PRODUCT_NAME) to access your camera",
         "ITSAppUsesNonExemptEncryption": false
@@ -36,7 +36,7 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
-      "package": "com.ripsnapv2",
+      "package": "com.surp",
       "edgeToEdgeEnabled": true,
       "permissions": [
         "android.permission.CAMERA",
@@ -95,12 +95,11 @@
         }
       ],
       "@react-native-google-signin/google-signin",
-      "react-native-video",
-      "expo-screen-orientation"
+      "react-native-video"
     ],
     "extra": {
       "eas": {
-        "projectId": "764f91d4-3fd6-4247-a41a-85f5da07f2aa"
+        "projectId": "c98bbdc4-6f9a-4726-8b06-ae8a221c65f0"
       }
     },
     "owner": "kevinbeltran"
