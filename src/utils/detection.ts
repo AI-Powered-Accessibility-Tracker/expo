@@ -1,10 +1,8 @@
 /**
- * TFLite detection utilities for RipSnap models.
- *
- * The ripsnap_models exports use the TensorFlow object-detection postprocess
- * shape: boxes, classes, scores, and detection count.
+ * YOLO detection utilities: bounding-box NMS + output parsing.
+ * These functions run inside Vision Camera worklets.
  */
-import { DETECTION_CONFIG, RIP_CURRENT_CLASSES } from '../config/detection';
+import { YOLO_CLASSES, YOLO_CONFIG } from '../config/yolo';
 
 export interface Detection {
   bbox: [number, number, number, number]; // [x, y, width, height]
@@ -12,16 +10,6 @@ export interface Detection {
   className: string;
   confidence: number;
 }
-
-type DetectionTensor =
-  | Float32Array
-  | Float64Array
-  | Int8Array
-  | Int16Array
-  | Int32Array
-  | Uint8Array
-  | Uint16Array
-  | Uint32Array;
 
 const calculateIoU = (
   box1: [number, number, number, number],
@@ -34,7 +22,7 @@ const calculateIoU = (
     Math.max(0, Math.min(x1 + w1, x2 + w2) - Math.max(x1, x2)) *
     Math.max(0, Math.min(y1 + h1, y2 + h2) - Math.max(y1, y2));
   const unionArea = w1 * h1 + w2 * h2 - intersectionArea;
-  return unionArea > 0 ? intersectionArea / unionArea : 0;
+  return intersectionArea / unionArea;
 };
 
 const nms = (detections: Detection[], iouThreshold: number): Detection[] => {
@@ -42,11 +30,9 @@ const nms = (detections: Detection[], iouThreshold: number): Detection[] => {
   detections.sort((a, b) => b.confidence - a.confidence);
   const keep: Detection[] = [];
   const suppressed = new Set<number>();
-
   for (let i = 0; i < detections.length; i++) {
     if (suppressed.has(i)) continue;
     keep.push(detections[i]);
-
     for (let j = i + 1; j < detections.length; j++) {
       if (
         !suppressed.has(j) &&
@@ -56,171 +42,87 @@ const nms = (detections: Detection[], iouThreshold: number): Detection[] => {
       }
     }
   }
-
   return keep;
 };
 
-const clamp = (value: number, min: number, max: number): number => {
-  'worklet';
-  return Math.min(max, Math.max(min, value));
-};
-
-const looksLikeClassTensor = (tensor: DetectionTensor): boolean => {
-  'worklet';
-  const sampleCount = Math.min(tensor.length, 20);
-  let integerLike = 0;
-
-  for (let i = 0; i < sampleCount; i++) {
-    const value = Number(tensor[i]);
-    if (Math.abs(value - Math.round(value)) < 0.001) {
-      integerLike++;
-    }
-  }
-
-  return sampleCount > 0 && integerLike === sampleCount;
-};
-
-const findOutputTensors = (
-  outputs: DetectionTensor[],
-): {
-  boxes: DetectionTensor | null;
-  classes: DetectionTensor | null;
-  scores: DetectionTensor | null;
-  count: DetectionTensor | null;
-} => {
-  'worklet';
-  let boxes: DetectionTensor | null = null;
-  let classes: DetectionTensor | null = null;
-  let scores: DetectionTensor | null = null;
-  let count: DetectionTensor | null = null;
-
-  for (let i = 0; i < outputs.length; i++) {
-    if (outputs[i].length === 1) {
-      count = outputs[i];
-      break;
-    }
-  }
-
-  for (let i = 0; i < outputs.length; i++) {
-    const output = outputs[i];
-    if (output === count) continue;
-    if (output.length > 4 && output.length % 4 === 0) {
-      boxes = output;
-      break;
-    }
-  }
-
-  const detectionCount = boxes ? Math.floor(boxes.length / 4) : 0;
-
-  for (let i = 0; i < outputs.length; i++) {
-    const output = outputs[i];
-    if (
-      output === count ||
-      output === boxes ||
-      output.length !== detectionCount
-    ) {
-      continue;
-    }
-
-    if (classes == null && looksLikeClassTensor(output)) {
-      classes = output;
-    } else if (scores == null) {
-      scores = output;
-    }
-  }
-
-  for (let i = 0; i < outputs.length; i++) {
-    const output = outputs[i];
-    if (
-      output === count ||
-      output === boxes ||
-      output === classes ||
-      output.length !== detectionCount
-    ) {
-      continue;
-    }
-
-    if (scores == null) {
-      scores = output;
-    } else if (classes == null) {
-      classes = output;
-    }
-  }
-
-  return { boxes, classes, scores, count };
-};
-
-export const processObjectDetectionOutputs = (
-  outputs: DetectionTensor[],
+export const processYoloOutput = (
+  output: Float32Array,
   imageWidth: number,
   imageHeight: number,
-  modelInputWidth: number = DETECTION_CONFIG.DEFAULT_INPUT_SIZE,
-  modelInputHeight: number = DETECTION_CONFIG.DEFAULT_INPUT_SIZE,
+  modelInputSize: number = YOLO_CONFIG.INPUT_SIZE,
+  outputShape?: readonly number[],
 ): Detection[] => {
   'worklet';
-  const { boxes, classes, scores, count } = findOutputTensors(outputs);
   const detections: Detection[] = [];
+  const numClasses = YOLO_CLASSES.length;
+  const sigmoid = (x: number) => 1 / (1 + Math.exp(-x));
 
-  if (boxes == null || classes == null || scores == null) {
-    return detections;
+  let channelsFirst = false;
+  let numDetections: number;
+  let numChannels: number;
+
+  if (outputShape && outputShape.length >= 3) {
+    const c1 = outputShape[1];
+    const c2 = outputShape[2];
+    if (c1 === 4 + numClasses || c1 === 5 + numClasses) {
+      channelsFirst = true;
+      numChannels = c1;
+      numDetections = c2;
+    } else if (c2 === 4 + numClasses || c2 === 5 + numClasses) {
+      channelsFirst = false;
+      numChannels = c2;
+      numDetections = outputShape[1];
+    } else {
+      numChannels = 4 + numClasses;
+      numDetections = Math.floor(output.length / numChannels);
+    }
+  } else {
+    numChannels = 4 + numClasses;
+    numDetections = Math.floor(output.length / numChannels);
   }
 
-  const maxByTensor = Math.min(
-    Math.floor(boxes.length / 4),
-    classes.length,
-    scores.length,
-  );
-  const declaredCount =
-    count != null ? Math.max(0, Math.floor(Number(count[0]))) : maxByTensor;
-  const detectionCount = Math.min(maxByTensor, declaredCount);
+  const hasObj = numChannels === 5 + numClasses;
+  const getVal = (i: number, k: number) =>
+    channelsFirst ? output[k * numDetections + i] : output[i * numChannels + k];
 
-  for (let i = 0; i < detectionCount; i++) {
-    const confidence = Number(scores[i]);
-    if (confidence < DETECTION_CONFIG.CONFIDENCE_THRESHOLD) {
-      continue;
+  for (let i = 0; i < numDetections; i++) {
+    const obj = hasObj ? sigmoid(getVal(i, 4)) : 1;
+    let maxScore = 0;
+    let bestClass = 0;
+    for (let j = 0; j < numClasses; j++) {
+      const score = sigmoid(getVal(i, (hasObj ? 5 : 4) + j)) * obj;
+      if (score > maxScore) {
+        maxScore = score;
+        bestClass = j;
+      }
     }
-
-    let yMin = Number(boxes[i * 4]);
-    let xMin = Number(boxes[i * 4 + 1]);
-    let yMax = Number(boxes[i * 4 + 2]);
-    let xMax = Number(boxes[i * 4 + 3]);
-
-    if (xMax < xMin) {
-      const nextXMin = xMax;
-      xMax = xMin;
-      xMin = nextXMin;
+    if (maxScore > YOLO_CONFIG.CONFIDENCE_THRESHOLD) {
+      const [cxRaw, cyRaw, wRaw, hRaw] = [
+        getVal(i, 0),
+        getVal(i, 1),
+        getVal(i, 2),
+        getVal(i, 3),
+      ];
+      const norm = cxRaw > 1 || cyRaw > 1 || wRaw > 1 || hRaw > 1;
+      const cx = norm ? cxRaw / modelInputSize : cxRaw;
+      const cy = norm ? cyRaw / modelInputSize : cyRaw;
+      const w = norm ? wRaw / modelInputSize : wRaw;
+      const h = norm ? hRaw / modelInputSize : hRaw;
+      detections.push({
+        bbox: [
+          Math.max(0, (cx - w / 2) * imageWidth),
+          Math.max(0, (cy - h / 2) * imageHeight),
+          w * imageWidth,
+          h * imageHeight,
+        ],
+        class: bestClass,
+        className: YOLO_CLASSES[bestClass] || `Class ${bestClass}`,
+        confidence: maxScore,
+      });
     }
-
-    if (yMax < yMin) {
-      const nextYMin = yMax;
-      yMax = yMin;
-      yMin = nextYMin;
-    }
-
-    const normalized = xMin <= 1.5 && xMax <= 1.5 && yMin <= 1.5 && yMax <= 1.5;
-    const scaleX = normalized ? imageWidth : imageWidth / modelInputWidth;
-    const scaleY = normalized ? imageHeight : imageHeight / modelInputHeight;
-
-    const x = clamp(xMin * scaleX, 0, imageWidth);
-    const y = clamp(yMin * scaleY, 0, imageHeight);
-    const width = clamp((xMax - xMin) * scaleX, 0, imageWidth - x);
-    const height = clamp((yMax - yMin) * scaleY, 0, imageHeight - y);
-
-    if (width <= 0 || height <= 0) {
-      continue;
-    }
-
-    const classIndex = Math.max(0, Math.floor(Number(classes[i])));
-    detections.push({
-      bbox: [x, y, width, height],
-      class: classIndex,
-      className: RIP_CURRENT_CLASSES[classIndex] ?? RIP_CURRENT_CLASSES[0],
-      confidence,
-    });
   }
-
-  return nms(detections, DETECTION_CONFIG.IOU_THRESHOLD).slice(
+  return nms(detections, YOLO_CONFIG.IOU_THRESHOLD).slice(
     0,
-    DETECTION_CONFIG.MAX_DETECTIONS,
+    YOLO_CONFIG.MAX_DETECTIONS,
   );
 };

@@ -56,6 +56,7 @@ function PopupSheet({
     contextSelectedLocation,
     firestoreLocationMetadata,
     isPinPlacementMode,
+    user,
     handleSheetChanges,
     handleMediaSelected,
     handleCategorySelect,
@@ -473,7 +474,7 @@ function PopupSheet({
                 onPress={closeModal}
                 style={s.commonModalButtonBase}
               />
-              {modalMedia && (
+              {user?.isAdmin && modalMedia && (
                 <Button
                   variant="danger"
                   label="Delete"
