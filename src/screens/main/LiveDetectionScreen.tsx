@@ -1,13 +1,21 @@
-﻿import React, { useEffect, useState, useMemo, useCallback } from 'react';
+﻿import React, {
+  useEffect,
+  useState,
+  useMemo,
+  useCallback,
+  useRef,
+} from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Platform,
-  Dimensions,
   StatusBar,
+  TouchableOpacity,
+  useWindowDimensions,
 } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTensorflowModel } from 'react-native-fast-tflite';
 import { useResizePlugin } from 'vision-camera-resize-plugin';
 import {
@@ -23,35 +31,53 @@ import {
   useFont,
 } from '@shopify/react-native-skia';
 import { useSharedValue } from 'react-native-reanimated';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { getBestFormat } from '../../utils/camera';
-import { processYoloOutput, Detection } from '../../utils';
-import { YOLO_CONFIG } from '../../config/yolo';
+import { processObjectDetectionOutputs, Detection } from '../../utils';
+import {
+  DETECTION_CONFIG,
+  RIP_CURRENT_MODEL,
+  RIP_CURRENT_MODELS,
+} from '../../config/detection';
 import { useRunOnJS } from 'react-native-worklets-core';
-
-// const VIEW_WIDTH = Dimensions.get('screen').width;
+import {
+  useDetectionCapture,
+  CaptureResult,
+} from '../../hooks/useDetectionCapture';
+import CaptureControls from '../../components/detection/CaptureControls';
+import CaptureReviewScreen from './CaptureReviewScreen';
 
 function LiveDetectionScreen() {
   const isFocused = useIsFocused();
+  const insets = useSafeAreaInsets();
   const { hasPermission, requestPermission } = useCameraPermission();
   const [cameraPosition, setCameraPosition] = useState<'back' | 'front'>(
     'back',
   );
   const device = useCameraDevice(cameraPosition);
   const { resize } = useResizePlugin();
+  const cameraRef = useRef<Camera>(null);
 
-  // Use shared values for performance
   const detectionsShared = useSharedValue<Detection[]>([]);
   const frameSkipCounter = useSharedValue(0);
   const processingFrame = useSharedValue(false);
 
-  // Keep React state for triggering re-renders
   const [latestDetections, setLatestDetections] = useState<Detection[]>([]);
+  const [reviewResult, setReviewResult] = useState<CaptureResult | null>(null);
 
-  const delegate = Platform.OS === 'ios' ? 'core-ml' : undefined;
-  const yoloModel = useTensorflowModel(
-    require('../../assets/models/best_yolov8n_float32.tflite'),
-    delegate,
+  const [selectedModelName, setSelectedModelName] = useState<string>(
+    RIP_CURRENT_MODEL.name,
   );
+  const [isModelMenuOpen, setIsModelMenuOpen] = useState(false);
+
+  const selectedModel = useMemo(
+    () =>
+      RIP_CURRENT_MODELS.find(model => model.name === selectedModelName) ??
+      RIP_CURRENT_MODEL,
+    [selectedModelName],
+  );
+  const ripCurrentModel = useTensorflowModel(selectedModel.asset);
 
   const format = useMemo(
     () => (device != null ? getBestFormat(device, 720, 1280) : undefined),
@@ -60,53 +86,90 @@ function LiveDetectionScreen() {
 
   const pixelFormat = Platform.OS === 'ios' ? 'rgb' : 'yuv';
 
+  const {
+    captureMode,
+    isProcessing,
+    recordingSeconds,
+    takePhoto,
+    startRecording,
+    stopRecording,
+    logFrame,
+    lastVideoResult,
+    clearLastVideoResult,
+  } = useDetectionCapture(cameraRef, cameraPosition, selectedModel);
+
+  const isRecording = captureMode === 'recording';
+
+  useEffect(() => {
+    if (lastVideoResult) {
+      setReviewResult(lastVideoResult);
+      clearLastVideoResult();
+    }
+  }, [lastVideoResult, clearLastVideoResult]);
+
   useEffect(() => {
     if (!hasPermission) requestPermission();
   }, [hasPermission, requestPermission]);
 
   useEffect(() => {
-    const model = yoloModel.model;
-    if (model == null) return;
+    ScreenOrientation.unlockAsync();
+    return () => {
+      ScreenOrientation.lockAsync(
+        ScreenOrientation.OrientationLock.PORTRAIT_UP,
+      );
+    };
+  }, []);
 
-    console.log('YOLO Model loaded successfully');
+  useEffect(() => {
+    if (reviewResult) {
+      ScreenOrientation.lockAsync(
+        ScreenOrientation.OrientationLock.PORTRAIT_UP,
+      );
+    } else {
+      ScreenOrientation.unlockAsync();
+    }
+  }, [reviewResult]);
+
+  useEffect(() => {
+    const model = ripCurrentModel.model;
+    if (model == null) return;
+    console.log(`${selectedModel.displayName} loaded successfully`);
     console.log(`Input shape: ${model.inputs[0]?.shape}`);
     console.log(`Output shape: ${model.outputs[0]?.shape}`);
-  }, [yoloModel]);
+  }, [ripCurrentModel, selectedModel]);
 
-  const inputTensor = yoloModel.model?.inputs[0];
-  const inputWidth = inputTensor?.shape[1] ?? YOLO_CONFIG.INPUT_SIZE;
-  const inputHeight = inputTensor?.shape[2] ?? YOLO_CONFIG.INPUT_SIZE;
+  useEffect(() => {
+    setLatestDetections([]);
+    detectionsShared.value = [];
+    frameSkipCounter.value = 0;
+    processingFrame.value = false;
+  }, [selectedModelName, detectionsShared, frameSkipCounter, processingFrame]);
 
-  const rotation = '0deg';
+  const inputTensor = ripCurrentModel.model?.inputs[0];
+  const inputWidth =
+    inputTensor?.shape[2] ?? DETECTION_CONFIG.DEFAULT_INPUT_SIZE;
+  const inputHeight =
+    inputTensor?.shape[1] ?? DETECTION_CONFIG.DEFAULT_INPUT_SIZE;
+  const inputDataType = inputTensor?.dataType === 'uint8' ? 'uint8' : 'float32';
 
-  // View dimensions (screen dp) â€” must match the Canvas overlay coordinate space
-  const { width: viewWidth, height: viewHeight } = Dimensions.get('window');
+  const { width: viewWidth, height: viewHeight } = useWindowDimensions();
+  const isLandscape = viewWidth > viewHeight;
 
-  // Memoize static values for performance
-  const scaleFactors = useMemo(
-    () => ({
-      inputWidth,
-      inputHeight,
-      rotation,
-    }),
-    [inputWidth, inputHeight],
+  const updateDetections = useCallback(
+    (newDetections: Detection[]) => {
+      setLatestDetections(newDetections);
+      if (isRecording) {
+        logFrame(newDetections);
+      }
+    },
+    [isRecording, logFrame],
   );
-
-  const updateDetections = useCallback((newDetections: Detection[]) => {
-    console.log('Update Detections (iOS):', newDetections.length);
-    setLatestDetections(newDetections);
-  }, []);
 
   const updateDetectionsOnJS = useRunOnJS(updateDetections, [updateDetections]);
 
   const logErrorOnJS = useRunOnJS(
-    (
-      message: string,
-      error: unknown,
-      errorMessage?: string,
-      errorStack?: string,
-    ) => {
-      console.error(message, error, errorMessage, errorStack);
+    (message: string, error: unknown, errorMessage?: string) => {
+      console.error(message, error, errorMessage);
     },
     [],
   );
@@ -115,9 +178,8 @@ function LiveDetectionScreen() {
     frame => {
       'worklet';
 
-      if (yoloModel.model == null) return;
+      if (ripCurrentModel.model == null) return;
 
-      // Frame skipping for performance - process every 3rd frame
       frameSkipCounter.value = (frameSkipCounter.value + 1) % 3;
       if (frameSkipCounter.value !== 0 || processingFrame.value) {
         return;
@@ -126,49 +188,49 @@ function LiveDetectionScreen() {
       processingFrame.value = true;
 
       try {
+        let resizeRotation: '0deg' | '90deg' | '180deg' | '270deg' = '0deg';
+        switch (frame.orientation) {
+          case 'portrait':
+            resizeRotation = '0deg';
+            break;
+          case 'landscape-left':
+            resizeRotation = '270deg';
+            break;
+          case 'portrait-upside-down':
+            resizeRotation = '180deg';
+            break;
+          case 'landscape-right':
+            resizeRotation = '90deg';
+            break;
+        }
+
         const resizedFrame = resize(frame, {
-          scale: {
-            width: scaleFactors.inputWidth,
-            height: scaleFactors.inputHeight,
-          },
+          scale: { width: inputWidth, height: inputHeight },
           pixelFormat: 'rgb',
-          dataType: 'float32',
-          rotation: rotation as '0deg' | '90deg' | '180deg' | '270deg',
+          dataType: inputDataType,
+          rotation: resizeRotation,
         });
 
-        const outputs = yoloModel.model.runSync([resizedFrame]);
-        const output = outputs[0];
-
-        const outputArray =
-          output instanceof Float32Array
-            ? output
-            : new Float32Array(output.buffer || output);
-
-        const processedDetections = processYoloOutput(
-          outputArray,
-          scaleFactors.inputWidth,
-          scaleFactors.inputHeight,
-          scaleFactors.inputWidth,
-          yoloModel.model?.outputs[0]?.shape,
+        const outputs = ripCurrentModel.model.runSync([resizedFrame]);
+        const processedDetections = processObjectDetectionOutputs(
+          outputs as Parameters<typeof processObjectDetectionOutputs>[0],
+          1.0,
+          1.0,
+          inputWidth,
+          inputHeight,
         );
 
-        // Scale detections from model input space â†’ screen dp (view space)
-        // Canvas overlay covers the full view, so we use view dp dimensions, not frame pixels
-        const scaleX = viewWidth / scaleFactors.inputWidth;
-        const scaleY = viewHeight / scaleFactors.inputHeight;
         const mirror = cameraPosition === 'front';
-
-        // Optimized coordinate transformation
         const mapped: Detection[] = [];
         for (let i = 0; i < processedDetections.length; i++) {
           const d = processedDetections[i];
-          let x = d.bbox[0] * scaleX;
-          const y = d.bbox[1] * scaleY;
-          const w = d.bbox[2] * scaleX;
-          const h = d.bbox[3] * scaleY;
+          let x = d.bbox[0] * viewWidth;
+          const y = d.bbox[1] * viewHeight;
+          const w = d.bbox[2] * viewWidth;
+          const h = d.bbox[3] * viewHeight;
 
           if (mirror) {
-            x = frame.width - (x + w);
+            x = viewWidth - x - w;
           }
 
           mapped.push({
@@ -177,27 +239,26 @@ function LiveDetectionScreen() {
           });
         }
 
-        // Update shared value for worklet thread performance
         detectionsShared.value = mapped;
-
-        // Update React state for UI re-renders (throttled by frame skipping)
         updateDetectionsOnJS(mapped);
       } catch (error) {
         logErrorOnJS(
-          'YOLO processing error:',
+          'Rip-current detection processing error:',
           error,
           // @ts-ignore
           error?.message,
-          // @ts-ignore
-          error?.stack,
         );
       } finally {
         processingFrame.value = false;
       }
     },
     [
-      yoloModel,
-      scaleFactors,
+      ripCurrentModel,
+      inputWidth,
+      inputHeight,
+      inputDataType,
+      viewWidth,
+      viewHeight,
       cameraPosition,
       updateDetectionsOnJS,
       logErrorOnJS,
@@ -209,7 +270,9 @@ function LiveDetectionScreen() {
     14,
   );
 
-  // Fallback React state for UI rendering (when shared values don't trigger re-renders)
+  // Offset bounding boxes and HUD below the safe area (notch/dynamic island)
+  const safeTop = insets.top;
+
   const boundingBoxes = useMemo(() => {
     if (!font) return [];
     return latestDetections.slice(0, 15).map((detection, index) => ({
@@ -228,8 +291,48 @@ function LiveDetectionScreen() {
   const detectionCount = latestDetections.length;
 
   const toggleCamera = useCallback(() => {
+    if (captureMode !== 'idle') return;
     setCameraPosition(prev => (prev === 'back' ? 'front' : 'back'));
+  }, [captureMode]);
+
+  const toggleModelMenu = useCallback(() => {
+    if (captureMode !== 'idle') return;
+    setIsModelMenuOpen(prev => !prev);
+  }, [captureMode]);
+
+  const selectModel = useCallback(
+    (modelName: string) => {
+      if (captureMode !== 'idle') return;
+      setSelectedModelName(modelName);
+      setIsModelMenuOpen(false);
+    },
+    [captureMode],
+  );
+
+  const handlePhoto = useCallback(async () => {
+    const result = await takePhoto(latestDetections);
+    if (result) {
+      setReviewResult(result);
+    }
+  }, [takePhoto, latestDetections]);
+
+  const handleBackFromReview = useCallback(() => {
+    setReviewResult(null);
   }, []);
+
+  const handleRecapture = useCallback(() => {
+    setReviewResult(null);
+  }, []);
+
+  if (reviewResult) {
+    return (
+      <CaptureReviewScreen
+        captureResult={reviewResult}
+        onBack={handleBackFromReview}
+        onRecapture={handleRecapture}
+      />
+    );
+  }
 
   if (!hasPermission) {
     return (
@@ -256,30 +359,32 @@ function LiveDetectionScreen() {
   }
 
   return (
-    <View style={styles.container} onTouchEnd={toggleCamera}>
+    <View style={styles.container}>
       <StatusBar barStyle="light-content" />
 
       <Camera
+        ref={cameraRef}
         style={StyleSheet.absoluteFill}
         device={device}
-        isActive={isFocused}
+        isActive={isFocused && !reviewResult}
         frameProcessor={frameProcessor}
-        fps={30} // Higher FPS since we're skipping frames
+        fps={30}
         format={format}
         pixelFormat={pixelFormat}
-        photo={false}
-        video={false}
+        outputOrientation="device"
+        photo={true}
+        video={true}
         audio={false}
       />
 
-      <Canvas style={StyleSheet.absoluteFill}>
-        {/* Use React state for reliable rendering */}
+      {/* Detection overlay */}
+      <Canvas style={StyleSheet.absoluteFill} pointerEvents="none">
         {boundingBoxes.map(box => (
           <React.Fragment key={box.id}>
             <Rect
               rect={box.rect}
               style="stroke"
-              strokeWidth={3} // Reduced for performance
+              strokeWidth={3}
               color="#FF00FF"
             />
             <Rect
@@ -303,25 +408,112 @@ function LiveDetectionScreen() {
             />
           </React.Fragment>
         ))}
-
-        <Rect
-          rect={{ x: 10, y: 10, width: 150, height: 25 }}
-          color="rgba(0, 0, 0, 0.7)"
-        />
-        <SkiaText
-          text={`Objects: ${detectionCount}`}
-          x={14}
-          y={28}
-          color="white"
-          font={font}
-        />
       </Canvas>
 
-      <View style={styles.instructionsContainer}>
-        <Text style={styles.instructionsText}>
-          Tap to switch camera â€¢ YOLO Object Detection
-        </Text>
+      {/* Top HUD — positioned below the notch/dynamic island */}
+      <View
+        style={[
+          styles.topBar,
+          isLandscape && styles.topBarLandscape,
+          { paddingTop: safeTop + 8 },
+        ]}
+        pointerEvents="box-none"
+      >
+        {/* Detection count pill */}
+        <View style={[styles.hudPill, isLandscape && styles.hudPillLandscape]}>
+          <Icon name="eye-outline" size={16} color="#fff" />
+          <Text style={styles.hudText}>
+            {detectionCount} detection{detectionCount !== 1 ? 's' : ''}
+          </Text>
+        </View>
+
+        <View style={styles.topControls}>
+          {/* Model selector */}
+          <TouchableOpacity
+            style={[
+              styles.modelBtn,
+              captureMode !== 'idle' && styles.disabledControl,
+            ]}
+            onPress={toggleModelMenu}
+            disabled={captureMode !== 'idle'}
+            accessibilityLabel="Select detection model"
+            accessibilityRole="button"
+          >
+            <Icon name="chip" size={16} color="#fff" />
+            <Text style={styles.modelBtnText}>{selectedModel.shortName}</Text>
+            <Icon
+              name={isModelMenuOpen ? 'chevron-up' : 'chevron-down'}
+              size={16}
+              color="#fff"
+            />
+          </TouchableOpacity>
+
+          {/* Camera switch button */}
+          <TouchableOpacity
+            style={[
+              styles.iconBtn,
+              captureMode !== 'idle' && styles.disabledControl,
+            ]}
+            onPress={toggleCamera}
+            disabled={captureMode !== 'idle'}
+            accessibilityLabel="Switch camera"
+            accessibilityRole="button"
+          >
+            <Icon name="camera-flip-outline" size={22} color="#fff" />
+          </TouchableOpacity>
+        </View>
       </View>
+
+      {isModelMenuOpen && captureMode === 'idle' && (
+        <View
+          style={[
+            styles.modelMenu,
+            isLandscape ? styles.modelMenuLandscape : styles.modelMenuPortrait,
+            { top: safeTop + 52 },
+          ]}
+        >
+          {RIP_CURRENT_MODELS.map(model => {
+            const selected = model.name === selectedModel.name;
+            return (
+              <TouchableOpacity
+                key={model.name}
+                style={[
+                  styles.modelOption,
+                  selected && styles.modelOptionSelected,
+                ]}
+                onPress={() => selectModel(model.name)}
+                accessibilityLabel={`Use ${model.displayName}`}
+                accessibilityRole="button"
+              >
+                <View>
+                  <Text style={styles.modelOptionTitle}>{model.shortName}</Text>
+                  <Text style={styles.modelOptionSubtitle}>
+                    {model.inputSize}x{model.inputSize}
+                  </Text>
+                </View>
+                {selected && <Icon name="check" size={18} color="#fff" />}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
+
+      {/* Model loading indicator */}
+      {ripCurrentModel.model == null && (
+        <View style={[styles.loadingPill, { top: safeTop + 52 }]}>
+          <Text style={styles.loadingText}>Loading model...</Text>
+        </View>
+      )}
+
+      {/* Capture controls */}
+      <CaptureControls
+        captureMode={captureMode}
+        isProcessing={isProcessing}
+        recordingSeconds={recordingSeconds}
+        onPhoto={handlePhoto}
+        onRecordStart={startRecording}
+        onRecordStop={stopRecording}
+      />
     </View>
   );
 }
@@ -335,21 +527,118 @@ const styles = StyleSheet.create({
     color: 'white',
     fontSize: 18,
     textAlign: 'center',
+    marginTop: 100,
   },
-  instructionsContainer: {
+  topBar: {
     position: 'absolute',
-    bottom: 50,
+    top: 0,
     left: 0,
     right: 0,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingBottom: 8,
   },
-  instructionsText: {
-    color: 'white',
-    fontSize: 14,
+  topBarLandscape: {
+    justifyContent: 'center',
+  },
+  hudPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
     backgroundColor: 'rgba(0, 0, 0, 0.6)',
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
+    borderRadius: 20,
+  },
+  hudPillLandscape: {
+    position: 'absolute',
+    left: 16,
+    bottom: 8,
+  },
+  hudText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  iconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  topControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  modelBtn: {
+    height: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    paddingHorizontal: 10,
+    borderRadius: 18,
+  },
+  modelBtnText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  disabledControl: {
+    opacity: 0.45,
+  },
+  modelMenu: {
+    position: 'absolute',
+    width: 190,
+    backgroundColor: 'rgba(0, 0, 0, 0.82)',
     borderRadius: 8,
+    overflow: 'hidden',
+  },
+  modelMenuPortrait: {
+    right: 60,
+  },
+  modelMenuLandscape: {
+    left: '50%',
+    transform: [{ translateX: -95 }],
+  },
+  modelOption: {
+    minHeight: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  modelOptionSelected: {
+    backgroundColor: 'rgba(255, 255, 255, 0.16)',
+  },
+  modelOptionTitle: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  modelOptionSubtitle: {
+    color: 'rgba(255, 255, 255, 0.72)',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  loadingPill: {
+    position: 'absolute',
+    alignSelf: 'center',
+    backgroundColor: 'rgba(255, 149, 0, 0.85)',
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 16,
+  },
+  loadingText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });
 
